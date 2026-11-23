@@ -20,14 +20,6 @@ namespace desul {
     T return_val = *dest;                                             \
     *dest = value;                                                    \
     return return_val;                                                \
-  }                                                                   \
-                                                                      \
-  template <class T>                                                  \
-  DESUL_INLINE_FUNCTION T atomic_compare_exchange(                    \
-      T* dest, T compare, T value, MEMORY_ORDER, MemoryScopeCaller) { \
-    T current_val = *dest;                                            \
-    if (current_val == compare) *dest = value;                        \
-    return current_val;                                               \
   }
 
 DESUL_ATOMIC_EXCHANGE_SCOPECALLER(MemoryOrderSeqCst)
@@ -37,6 +29,28 @@ DESUL_ATOMIC_EXCHANGE_SCOPECALLER(MemoryOrderAcquire)
 DESUL_ATOMIC_EXCHANGE_SCOPECALLER(MemoryOrderRelaxed)
 
 #undef DESUL_ATOMIC_EXCHANGE_SCOPECALLER
+
+template <class T, class SuccessOrder, class FailureOrder>
+DESUL_INLINE_FUNCTION bool atomic_compare_exchange_strong(
+    T* dest, T& expected, T desired, SuccessOrder, FailureOrder, MemoryScopeCaller) {
+  if (Impl::bitwise_equal(*dest, expected)) {
+    *dest = desired;
+    return true;
+  }
+  expected = *dest;
+  return false;
+}
+
+template <class T, class SuccessOrder, class FailureOrder>
+DESUL_INLINE_FUNCTION bool atomic_compare_exchange_weak(
+    T* dest, T& expected, T desired, SuccessOrder, FailureOrder, MemoryScopeCaller) {
+  return atomic_compare_exchange_strong(dest,
+                                        expected,
+                                        desired,
+                                        SuccessOrder(),
+                                        FailureOrder(),
+                                        MemoryScopeCaller());
+}
 
 }  // namespace desul
 

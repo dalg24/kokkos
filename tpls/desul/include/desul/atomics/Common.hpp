@@ -9,6 +9,7 @@ SPDX-License-Identifier: (BSD-3-Clause)
 #ifndef DESUL_ATOMICS_COMMON_HPP_
 #define DESUL_ATOMICS_COMMON_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <desul/atomics/Macros.hpp>
 #include <type_traits>
@@ -123,6 +124,19 @@ template <class T>
 using atomic_compare_exchange_t =
     typename atomic_compare_exchange_helper<sizeof(T)>::type;
 //</editor-fold>
+
+// Object-representation (bitwise) equality, the comparison semantics of compare
+// exchange (as for std::atomic): NaNs compare equal to themselves, +0.0 and -0.0
+// differ, and operator== is never consulted.
+template <class T>
+DESUL_FORCEINLINE_FUNCTION bool bitwise_equal(const T& lhs, const T& rhs) {
+  const unsigned char* l = reinterpret_cast<const unsigned char*>(&lhs);
+  const unsigned char* r = reinterpret_cast<const unsigned char*>(&rhs);
+  for (std::size_t i = 0; i < sizeof(T); ++i) {
+    if (l[i] != r[i]) return false;
+  }
+  return true;
+}
 
 // adding a Dummy to allow a way of specializing independent of T
 template <typename T, typename Dummy = void>

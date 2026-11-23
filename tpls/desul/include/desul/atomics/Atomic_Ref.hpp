@@ -45,7 +45,25 @@ class AtomicRef {
     return desul::atomic_exchange(ptr_, desired, MemoryOrder(), MemoryScope());
   }
 
-  // TODO compare_exchange_{weak,strong} and is_lock_free
+  DESUL_FUNCTION bool compare_exchange_strong(T& expected, T desired) const noexcept {
+    return desul::atomic_compare_exchange_strong(ptr_,
+                                                 expected,
+                                                 desired,
+                                                 MemoryOrder(),
+                                                 Impl::cmpexch_failure_memory_order<MemoryOrder>(),
+                                                 MemoryScope());
+  }
+
+  DESUL_FUNCTION bool compare_exchange_weak(T& expected, T desired) const noexcept {
+    return desul::atomic_compare_exchange_weak(ptr_,
+                                               expected,
+                                               desired,
+                                               MemoryOrder(),
+                                               Impl::cmpexch_failure_memory_order<MemoryOrder>(),
+                                               MemoryScope());
+  }
+
+  // TODO is_lock_free
 
 #define DESUL_IMPL_DEFINE_ATOMIC_FETCH_OP(FETCH_OP, OP_FETCH)                 \
   DESUL_FUNCTION T FETCH_OP(T arg) const noexcept {                           \

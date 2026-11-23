@@ -102,7 +102,7 @@ std::enable_if_t<!host_atomic_always_lock_free<T>, T> host_atomic_exchange(
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 1, T> host_atomic_compare_exchange(
+std::enable_if_t<sizeof(T) == 1, T> host_atomic_compare_exchange_value(
     T* const dest, T compare, T val, MemoryOrder, MemoryScope) {
   char return_val =
       _InterlockedCompareExchange8((char*)dest, *((char*)&val), *((char*)&compare));
@@ -110,7 +110,7 @@ std::enable_if_t<sizeof(T) == 1, T> host_atomic_compare_exchange(
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 2, T> host_atomic_compare_exchange(
+std::enable_if_t<sizeof(T) == 2, T> host_atomic_compare_exchange_value(
     T* const dest, T compare, T val, MemoryOrder, MemoryScope) {
   short return_val =
       _InterlockedCompareExchange16((short*)dest, *((short*)&val), *((short*)&compare));
@@ -118,7 +118,7 @@ std::enable_if_t<sizeof(T) == 2, T> host_atomic_compare_exchange(
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 4, T> host_atomic_compare_exchange(
+std::enable_if_t<sizeof(T) == 4, T> host_atomic_compare_exchange_value(
     T* const dest, T compare, T val, MemoryOrder, MemoryScope) {
   long return_val =
       _InterlockedCompareExchange((long*)dest, *((long*)&val), *((long*)&compare));
@@ -126,7 +126,7 @@ std::enable_if_t<sizeof(T) == 4, T> host_atomic_compare_exchange(
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 8, T> host_atomic_compare_exchange(
+std::enable_if_t<sizeof(T) == 8, T> host_atomic_compare_exchange_value(
     T* const dest, T compare, T val, MemoryOrder, MemoryScope) {
   __int64 return_val = _InterlockedCompareExchange64(
       (__int64*)dest, *((__int64*)&val), *((__int64*)&compare));
@@ -134,7 +134,7 @@ std::enable_if_t<sizeof(T) == 8, T> host_atomic_compare_exchange(
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 16, T> host_atomic_compare_exchange(
+std::enable_if_t<sizeof(T) == 16, T> host_atomic_compare_exchange_value(
     T* const dest, T compare, T val, MemoryOrder, MemoryScope) {
   Dummy16ByteValue* val16 = reinterpret_cast<Dummy16ByteValue*>(&val);
   (void)_InterlockedCompareExchange128(reinterpret_cast<__int64*>(dest),
@@ -144,22 +144,58 @@ std::enable_if_t<sizeof(T) == 16, T> host_atomic_compare_exchange(
   return compare;
 }
 
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<!host_atomic_always_lock_free<T>, T> host_atomic_compare_exchange(
-    T* const dest, T compare, T val, MemoryOrder, MemoryScope scope) {
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<!host_atomic_always_lock_free<T>, bool>
+host_atomic_compare_exchange_strong(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder,
+                                    FailureOrder,
+                                    MemoryScope scope) {
   while (!lock_address((void*)dest, scope)) {
   }
-  if (std::is_same<MemoryOrder, MemoryOrderSeqCst>::value)
+  if (std::is_same<SuccessOrder, MemoryOrderSeqCst>::value)
     host_atomic_thread_fence(MemoryOrderRelease(), scope);
   host_atomic_thread_fence(MemoryOrderAcquire(), scope);
-  T return_val = *dest;
-  if (return_val == compare) {
-    *dest = val;
+  const bool success = bitwise_equal(*dest, expected);
+  if (success) {
+    *dest = desired;
     host_atomic_thread_fence(MemoryOrderRelease(), scope);
+  } else {
+    expected = *dest;
   }
 
   unlock_address((void*)dest, scope);
-  return return_val;
+  return success;
+}
+
+// The lock-free primitives above return the value found at dest; derive the
+// strong (bool, updates expected) interface from them. The comparison is bitwise.
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<host_atomic_always_lock_free<T>, bool>
+host_atomic_compare_exchange_strong(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder success,
+                                    FailureOrder,
+                                    MemoryScope scope) {
+  T const old =
+      host_atomic_compare_exchange_value(dest, expected, desired, success, scope);
+  bool const equal = bitwise_equal(old, expected);
+  expected         = old;
+  return equal;
+}
+
+// There is no native weak compare exchange.
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+bool host_atomic_compare_exchange_weak(T* const dest,
+                                       T& expected,
+                                       dont_deduce_this_parameter_t<const T> desired,
+                                       SuccessOrder success,
+                                       FailureOrder failure,
+                                       MemoryScope scope) {
+  return host_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
 }
 
 }  // namespace Impl

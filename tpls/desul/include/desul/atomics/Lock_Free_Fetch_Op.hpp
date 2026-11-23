@@ -35,20 +35,20 @@ namespace Impl {
       MemoryScope scope) {                                                             \
     using cas_t = atomic_compare_exchange_t<T>;                                        \
     cas_t oldval = *reinterpret_cast<cas_t*>(dest);                                    \
-    cas_t assume = oldval;                                                             \
                                                                                        \
     do {                                                                               \
       if (check_early_exit(op, reinterpret_cast<T&>(oldval), val))                     \
         return reinterpret_cast<T&>(oldval);                                           \
-      assume = oldval;                                                                 \
-      T newval = op.apply(reinterpret_cast<T&>(assume), val);                          \
-      oldval =                                                                         \
-          HOST_OR_DEVICE##_atomic_compare_exchange(reinterpret_cast<cas_t*>(dest),     \
-                                                   assume,                             \
-                                                   *reinterpret_cast<cas_t*>(&newval), \
-                                                   order,                              \
-                                                   scope);                             \
-    } while (assume != oldval);                                                        \
+      T newval = op.apply(reinterpret_cast<T&>(oldval), val);                          \
+      if (HOST_OR_DEVICE##_atomic_compare_exchange_weak(                               \
+              reinterpret_cast<cas_t*>(dest),                                          \
+              oldval,                                                                  \
+              *reinterpret_cast<cas_t*>(&newval),                                      \
+              order,                                                                   \
+              cmpexch_failure_memory_order<MemoryOrder>(),                             \
+              scope))                                                                  \
+        break;                                                                         \
+    } while (true);                                                                    \
                                                                                        \
     return reinterpret_cast<T&>(oldval);                                               \
   }

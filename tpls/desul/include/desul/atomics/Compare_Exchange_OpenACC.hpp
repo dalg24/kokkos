@@ -53,7 +53,7 @@ T device_atomic_exchange(T* dest, T value, MemoryOrder, MemoryScope /*scope*/) {
 
 #pragma acc routine seq
 template <class T, class MemoryOrder, class MemoryScope>
-T device_atomic_compare_exchange(
+T device_atomic_compare_exchange_value(
     T* dest, T compare, T value, MemoryOrder, MemoryScope scope) {
   // Floating point types treated separetely to work around compiler errors
   // "parse invalid cast opcode for cast from 'i32' to 'float'".
@@ -78,7 +78,7 @@ T device_atomic_compare_exchange(
     // FIXME_OPENACC
     if (acc_on_device(acc_device_not_host)) {
       printf(
-          "DESUL error in device_atomic_compare_exchange(): Not supported atomic "
+          "DESUL error in device_atomic_compare_exchange_value(): Not supported atomic "
           "operation in the OpenACC backend\n");
     }
     T current_val = *dest;
@@ -86,7 +86,7 @@ T device_atomic_compare_exchange(
     // while (!lock_address_openacc((void*)dest, scope)) {
     //}
     // device_atomic_thread_fence(MemoryOrderAcquire(), scope);
-    if (current_val == compare) {
+    if (bitwise_equal(current_val, compare)) {
       *dest = value;
       // device_atomic_thread_fence(MemoryOrderRelease(), scope);
     }
@@ -127,18 +127,18 @@ T device_atomic_exchange(T* dest, T value, MemoryOrder, MemoryScope) {
 
 #pragma acc routine seq
 template <class T, class MemoryOrder, class MemoryScope>
-T device_atomic_compare_exchange(
+T device_atomic_compare_exchange_value(
     T* dest, T compare, T value, MemoryOrder, MemoryScope scope) {
   // FIXME_OPENACC
   printf(
-      "DESUL error in device_atomic_compare_exchange(): Not supported atomic operation "
+      "DESUL error in device_atomic_compare_exchange_value(): Not supported atomic operation "
       "in the OpenACC backend\n");
   T current_val = *dest;
   // Acquire a lock for the address
   // while (!lock_address_openacc((void*)dest, scope)) {
   //}
   // device_atomic_thread_fence(MemoryOrderAcquire(), scope);
-  if (current_val == compare) {
+  if (bitwise_equal(current_val, compare)) {
     *dest = value;
     // device_atomic_thread_fence(MemoryOrderRelease(), scope);
   }
@@ -147,6 +147,42 @@ T device_atomic_compare_exchange(
 }
 
 #endif
+
+}  // namespace Impl
+}  // namespace desul
+
+// The OpenACC primitives above return the value found at dest; derive the
+// strong/weak (bool, updates expected) interface from them. The comparison is
+// bitwise. There is no native weak compare exchange.
+namespace desul {
+namespace Impl {
+
+#pragma acc routine seq
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+bool device_atomic_compare_exchange_strong(T* dest,
+                                           T& expected,
+                                           dont_deduce_this_parameter_t<const T> desired,
+                                           SuccessOrder success,
+                                           FailureOrder,
+                                           MemoryScope scope) {
+  T const old =
+      device_atomic_compare_exchange_value(dest, expected, desired, success, scope);
+  bool const equal = bitwise_equal(old, expected);
+  expected         = old;
+  return equal;
+}
+
+#pragma acc routine seq
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+bool device_atomic_compare_exchange_weak(T* dest,
+                                         T& expected,
+                                         dont_deduce_this_parameter_t<const T> desired,
+                                         SuccessOrder success,
+                                         FailureOrder failure,
+                                         MemoryScope scope) {
+  return device_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
+}
 
 }  // namespace Impl
 }  // namespace desul

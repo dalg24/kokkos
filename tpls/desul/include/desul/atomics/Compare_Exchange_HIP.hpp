@@ -19,18 +19,36 @@ SPDX-License-Identifier: (BSD-3-Clause)
 namespace desul {
 namespace Impl {
 
-template <class T, class MemoryOrder, class MemoryScope>
-__device__ std::enable_if_t<device_atomic_always_lock_free<T>, T>
-device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope) {
-  (void)__hip_atomic_compare_exchange_strong(
-      dest,
-      &compare,
-      value,
-      HIPMemoryOrder<MemoryOrder>::value,
-      HIPMemoryOrder<cmpexch_failure_memory_order<MemoryOrder>>::value,
-      HIPMemoryScope<MemoryScope>::value);
-  return compare;
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_strong(T* const dest,
+                                      T& expected,
+                                      dont_deduce_this_parameter_t<const T> desired,
+                                      SuccessOrder,
+                                      FailureOrder,
+                                      MemoryScope) {
+  return __hip_atomic_compare_exchange_strong(dest,
+                                              &expected,
+                                              desired,
+                                              HIPMemoryOrder<SuccessOrder>::value,
+                                              HIPMemoryOrder<FailureOrder>::value,
+                                              HIPMemoryScope<MemoryScope>::value);
+}
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_weak(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder,
+                                    FailureOrder,
+                                    MemoryScope) {
+  return __hip_atomic_compare_exchange_weak(dest,
+                                            &expected,
+                                            desired,
+                                            HIPMemoryOrder<SuccessOrder>::value,
+                                            HIPMemoryOrder<FailureOrder>::value,
+                                            HIPMemoryScope<MemoryScope>::value);
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
@@ -43,25 +61,31 @@ device_atomic_exchange(T* const dest, T value, MemoryOrder, MemoryScope) {
   return return_val;
 }
 
-template <class T, class MemoryOrder, class MemoryScope>
-__device__ std::enable_if_t<!device_atomic_always_lock_free<T>, T>
-device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope scope) {
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<!device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_strong(T* const dest,
+                                      T& expected,
+                                      dont_deduce_this_parameter_t<const T> desired,
+                                      SuccessOrder,
+                                      FailureOrder,
+                                      MemoryScope scope) {
   // This is a way to avoid deadlock in a warp or wave front
-  T return_val;
+  bool success = false;
   int done = 0;
   unsigned long long int active = __ballot(1);
   unsigned long long int done_active = 0;
   while (active != done_active) {
     if (!done) {
       if (lock_address_hip((void*)dest, scope)) {
-        if (std::is_same<MemoryOrder, MemoryOrderSeqCst>::value)
+        if (std::is_same<SuccessOrder, MemoryOrderSeqCst>::value)
           atomic_thread_fence(MemoryOrderRelease(), scope);
         atomic_thread_fence(MemoryOrderAcquire(), scope);
-        return_val = *dest;
-        if (return_val == compare) {
-          *dest = value;
+        success = bitwise_equal(*dest, expected);
+        if (success) {
+          *dest = desired;
           device_atomic_thread_fence(MemoryOrderRelease(), scope);
+        } else {
+          expected = *dest;
         }
         unlock_address_hip((void*)dest, scope);
         done = 1;
@@ -69,7 +93,19 @@ device_atomic_compare_exchange(
     }
     done_active = __ballot(done);
   }
-  return return_val;
+  return success;
+}
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<!device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_weak(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder success,
+                                    FailureOrder failure,
+                                    MemoryScope scope) {
+  return device_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
 }
 
 template <class T, class MemoryOrder, class MemoryScope>

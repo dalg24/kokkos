@@ -26,29 +26,32 @@ SPDX-License-Identifier: (BSD-3-Clause)
 namespace desul {
 namespace Impl {
 
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope) {
-  static_assert(sizeof(unsigned int) == 4,
-                "this function assumes an unsigned int is 32-bit");
-  sycl_atomic_ref<unsigned int, MemoryOrder, MemoryScope> dest_ref(
-      *reinterpret_cast<unsigned int*>(dest));
-  dest_ref.compare_exchange_strong(*reinterpret_cast<unsigned int*>(&compare),
-                                   *reinterpret_cast<unsigned int*>(&value));
-  return compare;
-}
+// sycl_atomic_ref derives the failure order from the (success) memory order.
+#define DESUL_IMPL_SYCL_COMPARE_EXCHANGE(BYTES, CAS_TYPE, STRONG_OR_WEAK)                \
+  template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>        \
+  std::enable_if_t<sizeof(T) == BYTES, bool>                                           \
+  device_atomic_compare_exchange_##STRONG_OR_WEAK(                                     \
+      T* const dest,                                                                   \
+      T& expected,                                                                     \
+      dont_deduce_this_parameter_t<const T> desired,                                   \
+      SuccessOrder,                                                                    \
+      FailureOrder,                                                                    \
+      MemoryScope) {                                                                   \
+    static_assert(sizeof(CAS_TYPE) == BYTES,                                           \
+                  "this function assumes " #CAS_TYPE " has the size of T");            \
+    sycl_atomic_ref<CAS_TYPE, SuccessOrder, MemoryScope> dest_ref(                     \
+        *reinterpret_cast<CAS_TYPE*>(dest));                                           \
+    return dest_ref.compare_exchange_##STRONG_OR_WEAK(                                 \
+        *reinterpret_cast<CAS_TYPE*>(&expected),                                       \
+        *reinterpret_cast<const CAS_TYPE*>(&desired));                                 \
+  }
 
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope) {
-  static_assert(sizeof(unsigned long long int) == 8,
-                "this function assumes an unsigned long long is 64-bit");
-  sycl_atomic_ref<unsigned long long int, MemoryOrder, MemoryScope> dest_ref(
-      *reinterpret_cast<unsigned long long int*>(dest));
-  dest_ref.compare_exchange_strong(*reinterpret_cast<unsigned long long int*>(&compare),
-                                   *reinterpret_cast<unsigned long long int*>(&value));
-  return compare;
-}
+DESUL_IMPL_SYCL_COMPARE_EXCHANGE(4, unsigned int, strong)
+DESUL_IMPL_SYCL_COMPARE_EXCHANGE(4, unsigned int, weak)
+DESUL_IMPL_SYCL_COMPARE_EXCHANGE(8, unsigned long long int, strong)
+DESUL_IMPL_SYCL_COMPARE_EXCHANGE(8, unsigned long long int, weak)
+
+#undef DESUL_IMPL_SYCL_COMPARE_EXCHANGE
 
 template <class T, class MemoryOrder, class MemoryScope>
 std::enable_if_t<sizeof(T) == 4, T> device_atomic_exchange(T* const dest,
@@ -77,11 +80,16 @@ std::enable_if_t<sizeof(T) == 8, T> device_atomic_exchange(T* const dest,
   return reinterpret_cast<T&>(return_val);
 }
 
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<!device_atomic_always_lock_free<T>, T> device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope scope) {
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<!device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_strong(T* const dest,
+                                      T& expected,
+                                      dont_deduce_this_parameter_t<const T> desired,
+                                      SuccessOrder,
+                                      FailureOrder,
+                                      MemoryScope scope) {
   // This is a way to avoid deadlock in a subgroup
-  T return_val;
+  bool success = false;
   int done = 0;
 #if defined(__INTEL_LLVM_COMPILER) && __INTEL_LLVM_COMPILER >= 20250000
   auto sg = sycl::ext::oneapi::this_work_item::get_sub_group();
@@ -95,13 +103,15 @@ std::enable_if_t<!device_atomic_always_lock_free<T>, T> device_atomic_compare_ex
   while (active != done_active) {
     if (!done) {
       if (lock_address_sycl((void*)dest, scope)) {
-        if (std::is_same<MemoryOrder, MemoryOrderSeqCst>::value)
+        if (std::is_same<SuccessOrder, MemoryOrderSeqCst>::value)
           atomic_thread_fence(MemoryOrderRelease(), scope);
         atomic_thread_fence(MemoryOrderAcquire(), scope);
-        return_val = *dest;
-        if (return_val == compare) {
-          *dest = value;
+        success = bitwise_equal(*dest, expected);
+        if (success) {
+          *dest = desired;
           device_atomic_thread_fence(MemoryOrderRelease(), scope);
+        } else {
+          expected = *dest;
         }
         unlock_address_sycl((void*)dest, scope);
         done = 1;
@@ -109,7 +119,19 @@ std::enable_if_t<!device_atomic_always_lock_free<T>, T> device_atomic_compare_ex
     }
     done_active = group_ballot(sg, done);
   }
-  return return_val;
+  return success;
+}
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<!device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_weak(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder success,
+                                    FailureOrder failure,
+                                    MemoryScope scope) {
+  return device_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
 }
 
 template <class T, class MemoryOrder, class MemoryScope>

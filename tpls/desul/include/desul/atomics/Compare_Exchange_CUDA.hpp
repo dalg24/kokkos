@@ -33,7 +33,7 @@ namespace desul {
 namespace Impl {
 
 template <class T, class MemoryScope>
-__device__ std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange(
+__device__ std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderRelaxed, MemoryScope) {
   static_assert(sizeof(unsigned int) == 4,
                 "this function assumes an unsigned int is 32-bit");
@@ -43,7 +43,7 @@ __device__ std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange(
   return reinterpret_cast<T&>(return_val);
 }
 template <class T, class MemoryScope>
-__device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange(
+__device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderRelaxed, MemoryScope) {
   static_assert(sizeof(unsigned long long int) == 8,
                 "this function assumes an unsigned long long is 64-bit");
@@ -56,9 +56,9 @@ __device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange(
 
 template <class T, class MemoryScope>
 __device__ std::enable_if_t<sizeof(T) == 4 || sizeof(T) == 8, T>
-device_atomic_compare_exchange(
+device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderRelease, MemoryScope) {
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   device_atomic_thread_fence(MemoryOrderRelease(), MemoryScope());
   return return_val;
@@ -66,20 +66,20 @@ device_atomic_compare_exchange(
 
 template <class T, class MemoryScope>
 __device__ std::enable_if_t<sizeof(T) == 4 || sizeof(T) == 8, T>
-device_atomic_compare_exchange(
+device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderAcquire, MemoryScope) {
   device_atomic_thread_fence(MemoryOrderAcquire(), MemoryScope());
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   return return_val;
 }
 
 template <class T, class MemoryScope>
 __device__ std::enable_if_t<sizeof(T) == 4 || sizeof(T) == 8, T>
-device_atomic_compare_exchange(
+device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderAcqRel, MemoryScope) {
   device_atomic_thread_fence(MemoryOrderAcquire(), MemoryScope());
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   device_atomic_thread_fence(MemoryOrderRelease(), MemoryScope());
   return return_val;
@@ -154,10 +154,10 @@ __device__ std::enable_if_t<sizeof(T) == 16, T> device_atomic_exchange(
 }
 
 template <class T, class MemoryScope>
-__device__ std::enable_if_t<sizeof(T) == 16, T> device_atomic_compare_exchange(
+__device__ std::enable_if_t<sizeof(T) == 16, T> device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderSeqCst, MemoryScope) {
   device_atomic_thread_fence(MemoryOrderAcquire(), MemoryScope());
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   device_atomic_thread_fence(MemoryOrderRelease(), MemoryScope());
   return return_val;
@@ -187,30 +187,34 @@ __device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_exchange(T* const d
   return return_val;
 }
 template <class T, class MemoryScope>
-__device__ std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange(
+__device__ std::enable_if_t<sizeof(T) == 4, T> device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderSeqCst, MemoryScope) {
   device_atomic_thread_fence(MemoryOrderAcquire(), MemoryScope());
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   device_atomic_thread_fence(MemoryOrderRelease(), MemoryScope());
   return return_val;
 }
 template <class T, class MemoryScope>
-__device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange(
+__device__ std::enable_if_t<sizeof(T) == 8, T> device_atomic_compare_exchange_value(
     T* const dest, T compare, T value, MemoryOrderSeqCst, MemoryScope) {
   device_atomic_thread_fence(MemoryOrderAcquire(), MemoryScope());
-  T return_val = device_atomic_compare_exchange(
+  T return_val = device_atomic_compare_exchange_value(
       dest, compare, value, MemoryOrderRelaxed(), MemoryScope());
   device_atomic_thread_fence(MemoryOrderRelease(), MemoryScope());
   return return_val;
 }
 
-template <class T, class MemoryOrder, class MemoryScope>
-__device__ std::enable_if_t<!device_atomic_always_lock_free<T>, T>
-device_atomic_compare_exchange(
-    T* const dest, T compare, T value, MemoryOrder, MemoryScope scope) {
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<!device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_strong(T* const dest,
+                                      T& expected,
+                                      dont_deduce_this_parameter_t<const T> desired,
+                                      SuccessOrder,
+                                      FailureOrder,
+                                      MemoryScope scope) {
   // This is a way to avoid deadlock in a warp or wave front
-  T return_val;
+  bool success = false;
   int done = 0;
   unsigned int mask = __activemask();
   unsigned int active = __ballot_sync(mask, 1);
@@ -218,13 +222,15 @@ device_atomic_compare_exchange(
   while (active != done_active) {
     if (!done) {
       if (lock_address_cuda((void*)dest, scope)) {
-        if (std::is_same<MemoryOrder, MemoryOrderSeqCst>::value)
+        if (std::is_same<SuccessOrder, MemoryOrderSeqCst>::value)
           device_atomic_thread_fence(MemoryOrderRelease(), scope);
         device_atomic_thread_fence(MemoryOrderAcquire(), scope);
-        return_val = *dest;
-        if (return_val == compare) {
-          *dest = value;
+        success = bitwise_equal(*dest, expected);
+        if (success) {
+          *dest = desired;
           device_atomic_thread_fence(MemoryOrderRelease(), scope);
+        } else {
+          expected = *dest;
         }
         unlock_address_cuda((void*)dest, scope);
         done = 1;
@@ -232,7 +238,7 @@ device_atomic_compare_exchange(
     }
     done_active = __ballot_sync(mask, done);
   }
-  return return_val;
+  return success;
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
@@ -261,6 +267,42 @@ device_atomic_exchange(T* const dest, T value, MemoryOrder, MemoryScope scope) {
   }
   return return_val;
 }
+}  // namespace Impl
+}  // namespace desul
+
+// The lock-free CUDA primitives above return the value found at dest; derive the
+// strong/weak (bool, updates expected) interface from them. The comparison is
+// bitwise. There is no native weak compare exchange.
+namespace desul {
+namespace Impl {
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ std::enable_if_t<device_atomic_always_lock_free<T>, bool>
+device_atomic_compare_exchange_strong(T* const dest,
+                                      T& expected,
+                                      dont_deduce_this_parameter_t<const T> desired,
+                                      SuccessOrder success,
+                                      FailureOrder,
+                                      MemoryScope scope) {
+  T const old =
+      device_atomic_compare_exchange_value(dest, expected, desired, success, scope);
+  bool const equal = bitwise_equal(old, expected);
+  expected = old;
+  return equal;
+}
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+__device__ bool device_atomic_compare_exchange_weak(
+    T* const dest,
+    T& expected,
+    dont_deduce_this_parameter_t<const T> desired,
+    SuccessOrder success,
+    FailureOrder failure,
+    MemoryScope scope) {
+  return device_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
+}
+
 }  // namespace Impl
 }  // namespace desul
 

@@ -35,13 +35,49 @@ atomic_exchange(T* dest, T val, MemoryOrder order, MemoryScope scope) {
 }
 
 DESUL_IMPL_ACC_ROUTINE_DIRECTIVE
+template <class T,
+          class SuccessMemoryOrder,
+          class FailureMemoryOrder,
+          class MemoryScope>
+DESUL_INLINE_FUNCTION bool atomic_compare_exchange_strong(
+    T* const dest,
+    T& expected,
+    T desired,
+    SuccessMemoryOrder success,
+    FailureMemoryOrder failure,
+    MemoryScope scope) {
+  DESUL_IF_ON_DEVICE(return Impl::device_atomic_compare_exchange_strong(
+                         dest, expected, desired, success, failure, scope);)
+  DESUL_IF_ON_HOST(return Impl::host_atomic_compare_exchange_strong(
+                       dest, expected, desired, success, failure, scope);)
+}
+
+DESUL_IMPL_ACC_ROUTINE_DIRECTIVE
+template <class T,
+          class SuccessMemoryOrder,
+          class FailureMemoryOrder,
+          class MemoryScope>
+DESUL_INLINE_FUNCTION bool atomic_compare_exchange_weak(T* const dest,
+                                                        T& expected,
+                                                        T desired,
+                                                        SuccessMemoryOrder success,
+                                                        FailureMemoryOrder failure,
+                                                        MemoryScope scope) {
+  DESUL_IF_ON_DEVICE(return Impl::device_atomic_compare_exchange_weak(
+                         dest, expected, desired, success, failure, scope);)
+  DESUL_IF_ON_HOST(return Impl::host_atomic_compare_exchange_weak(
+                       dest, expected, desired, success, failure, scope);)
+}
+
+// Returns the value found at dest (== cmp iff the exchange took place).
+// Synthesized from compare_exchange_strong.
+DESUL_IMPL_ACC_ROUTINE_DIRECTIVE
 template <class T, class MemoryOrder, class MemoryScope>
 DESUL_INLINE_FUNCTION T
 atomic_compare_exchange(T* dest, T cmp, T val, MemoryOrder order, MemoryScope scope) {
-  DESUL_IF_ON_DEVICE(
-      return Impl::device_atomic_compare_exchange(dest, cmp, val, order, scope);)
-  DESUL_IF_ON_HOST(
-      return Impl::host_atomic_compare_exchange(dest, cmp, val, order, scope);)
+  (void)atomic_compare_exchange_strong(
+      dest, cmp, val, order, Impl::cmpexch_failure_memory_order<MemoryOrder>(), scope);
+  return cmp;
 }
 
 // Fetch_Oper atomics: return value before operation
@@ -221,43 +257,6 @@ DESUL_INLINE_FUNCTION void atomic_dec(T* const dest,
                                       MemoryScope scope) {
   DESUL_IF_ON_DEVICE(return Impl::device_atomic_dec(dest, order, scope);)
   DESUL_IF_ON_HOST(return Impl::host_atomic_dec(dest, order, scope);)
-}
-
-// FIXME
-DESUL_IMPL_ACC_ROUTINE_DIRECTIVE
-template <class T,
-          class SuccessMemoryOrder,
-          class FailureMemoryOrder,
-          class MemoryScope>
-DESUL_INLINE_FUNCTION bool atomic_compare_exchange_strong(
-    T* const dest,
-    T& expected,
-    T desired,
-    SuccessMemoryOrder success,
-    FailureMemoryOrder /*failure*/,
-    MemoryScope scope) {
-  T const old = atomic_compare_exchange(dest, expected, desired, success, scope);
-  if (old != expected) {
-    expected = old;
-    return false;
-  } else {
-    return true;
-  }
-}
-
-DESUL_IMPL_ACC_ROUTINE_DIRECTIVE
-template <class T,
-          class SuccessMemoryOrder,
-          class FailureMemoryOrder,
-          class MemoryScope>
-DESUL_INLINE_FUNCTION bool atomic_compare_exchange_weak(T* const dest,
-                                                        T& expected,
-                                                        T desired,
-                                                        SuccessMemoryOrder success,
-                                                        FailureMemoryOrder failure,
-                                                        MemoryScope scope) {
-  return atomic_compare_exchange_strong(
-      dest, expected, desired, success, failure, scope);
 }
 
 }  // namespace desul

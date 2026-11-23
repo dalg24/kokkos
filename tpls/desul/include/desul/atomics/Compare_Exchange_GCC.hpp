@@ -38,34 +38,36 @@ std::enable_if_t<host_atomic_always_lock_free<T>, T> host_atomic_exchange(T* des
   return return_val;
 }
 
-// Failure mode for host_atomic_compare_exchange_n cannot be RELEASE nor ACQ_REL so
-// Those two get handled separately.
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<host_atomic_always_lock_free<T>, T> host_atomic_compare_exchange(
-    T* dest, T compare, T value, MemoryOrder, MemoryScope) {
-  (void)__atomic_compare_exchange(dest,
-                                  &compare,
-                                  &value,
-                                  false,
-                                  GCCMemoryOrder<MemoryOrder>::value,
-                                  GCCMemoryOrder<MemoryOrder>::value);
-  return compare;
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<host_atomic_always_lock_free<T>, bool>
+host_atomic_compare_exchange_strong(T* dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder,
+                                    FailureOrder,
+                                    MemoryScope) {
+  return __atomic_compare_exchange(dest,
+                                   &expected,
+                                   const_cast<T*>(&desired),
+                                   /*weak=*/false,
+                                   GCCMemoryOrder<SuccessOrder>::value,
+                                   GCCMemoryOrder<FailureOrder>::value);
 }
 
-template <class T, class MemoryScope>
-std::enable_if_t<host_atomic_always_lock_free<T>, T> host_atomic_compare_exchange(
-    T* dest, T compare, T value, MemoryOrderRelease, MemoryScope) {
-  (void)__atomic_compare_exchange(
-      dest, &compare, &value, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-  return compare;
-}
-
-template <class T, class MemoryScope>
-std::enable_if_t<host_atomic_always_lock_free<T>, T> host_atomic_compare_exchange(
-    T* dest, T compare, T value, MemoryOrderAcqRel, MemoryScope) {
-  (void)__atomic_compare_exchange(
-      dest, &compare, &value, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-  return compare;
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<host_atomic_always_lock_free<T>, bool> host_atomic_compare_exchange_weak(
+    T* dest,
+    T& expected,
+    dont_deduce_this_parameter_t<const T> desired,
+    SuccessOrder,
+    FailureOrder,
+    MemoryScope) {
+  return __atomic_compare_exchange(dest,
+                                   &expected,
+                                   const_cast<T*>(&desired),
+                                   /*weak=*/true,
+                                   GCCMemoryOrder<SuccessOrder>::value,
+                                   GCCMemoryOrder<FailureOrder>::value);
 }
 
 template <class T, class MemoryOrder, class MemoryScope>
@@ -87,26 +89,41 @@ std::enable_if_t<!host_atomic_always_lock_free<T>, T> host_atomic_exchange(
   return return_val;
 }
 
-template <class T, class MemoryOrder, class MemoryScope>
-std::enable_if_t<!host_atomic_always_lock_free<T>, T> host_atomic_compare_exchange(
-    T* const dest,
-    dont_deduce_this_parameter_t<const T> compare,
-    dont_deduce_this_parameter_t<const T> val,
-    MemoryOrder /*order*/,
-    MemoryScope scope) {
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<!host_atomic_always_lock_free<T>, bool>
+host_atomic_compare_exchange_strong(T* const dest,
+                                    T& expected,
+                                    dont_deduce_this_parameter_t<const T> desired,
+                                    SuccessOrder,
+                                    FailureOrder,
+                                    MemoryScope scope) {
   // Acquire a lock for the address
   // clang-format off
   while (!lock_address((void*)dest, scope)) {}
   // clang-format on
 
   host_atomic_thread_fence(MemoryOrderAcquire(), scope);
-  T return_val = *dest;
-  if (return_val == compare) {
-    *dest = val;
+  const bool success = bitwise_equal(*dest, expected);
+  if (success) {
+    *dest = desired;
     host_atomic_thread_fence(MemoryOrderRelease(), scope);
+  } else {
+    expected = *dest;
   }
   unlock_address((void*)dest, scope);
-  return return_val;
+  return success;
+}
+
+template <class T, class SuccessOrder, class FailureOrder, class MemoryScope>
+std::enable_if_t<!host_atomic_always_lock_free<T>, bool>
+host_atomic_compare_exchange_weak(T* const dest,
+                                  T& expected,
+                                  dont_deduce_this_parameter_t<const T> desired,
+                                  SuccessOrder success,
+                                  FailureOrder failure,
+                                  MemoryScope scope) {
+  return host_atomic_compare_exchange_strong(
+      dest, expected, desired, success, failure, scope);
 }
 
 #if defined(__clang__) && (__clang_major__ >= 7) && !defined(__APPLE__)
